@@ -1,6 +1,6 @@
 # Windows PowerShell 5.1+. Read-only Windows Update history probe.
 [CmdletBinding()]
-param([ValidateRange(1,100)][int]$Limit = 20)
+param([ValidateRange(1,100)][int]$Limit = 20, [ValidateRange(0,2147483647)][int]$Offset = 0)
 $ErrorActionPreference = 'Stop'
 $session = $null
 $searcher = $null
@@ -10,8 +10,8 @@ try {
     $searcher = $session.CreateUpdateSearcher()
     $total = $searcher.GetTotalHistoryCount()
     $items = @()
-    if ($total -gt 0) {
-        $history = $searcher.QueryHistory(0, [Math]::Min($Limit, $total))
+    if ($total -gt $Offset) {
+        $history = $searcher.QueryHistory($Offset, [Math]::Min($Limit, ($total - $Offset)))
         foreach ($entry in $history) {
             # Operation 1 = installation; do not confuse uninstall with install.
             if ([int]$entry.Operation -ne 1) { continue }
@@ -36,7 +36,7 @@ try {
             }
         }
     }
-    [pscustomobject]@{ schema_version = 1; probe_status = 'ok'; observed_at_utc = [datetime]::UtcNow.ToString('o'); history_total = $total; entries = @($items) } | ConvertTo-Json -Depth 5 -Compress
+    [pscustomobject]@{ schema_version = 1; probe_status = 'ok'; observed_at_utc = [datetime]::UtcNow.ToString('o'); history_total = $total; history_offset = $Offset; next_offset = [Math]::Min([long]$total, ([long]$Offset + $Limit)); entries = @($items) } | ConvertTo-Json -Depth 5 -Compress
 } catch {
     [pscustomobject]@{ schema_version = 1; probe_status = 'error'; observed_at_utc = [datetime]::UtcNow.ToString('o'); entries = @() } | ConvertTo-Json -Depth 5 -Compress
     exit 1
