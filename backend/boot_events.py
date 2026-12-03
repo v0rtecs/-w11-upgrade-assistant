@@ -23,6 +23,17 @@ def init_db(db):
         UNIQUE(computer_id, event_type, boot_id)
     )""")
 
+def migrate_metrics(db):
+    """Run inside the serialized write transaction."""
+    if "last_received_at_utc" not in {row[1] for row in db.execute("PRAGMA table_info(devices)")}:
+        db.execute("ALTER TABLE devices ADD COLUMN last_received_at_utc TEXT")
+    db.execute("""CREATE TABLE IF NOT EXISTS reboot_observations (
+        computer_id TEXT NOT NULL, boot_id TEXT NOT NULL,
+        heartbeat_gap_seconds REAL, boot_to_observation_seconds REAL,
+        boot_duration_ms INTEGER, first_received_at_utc TEXT NOT NULL,
+        PRIMARY KEY(computer_id, boot_id)
+    )""")
+
 def record_heartbeat(db, payload, received_at=None):
     """Returns first_seen, unchanged, boot_changed, stale, or probe_error.
     Caller must serialize writes per SQLite database (BEGIN IMMEDIATE).
@@ -47,21 +58,33 @@ def record_heartbeat(db, payload, received_at=None):
         raise ValueError("invalid probe_status")
     with db:
         db.execute("BEGIN IMMEDIATE") if not db.in_transaction else None
-        old = db.execute("SELECT boot_id,last_seen_utc FROM devices WHERE computer_id=?", (cid,)).fetchone()
+        migrate_metrics(db)
+        old = db.execute("SELECT boot_id,last_seen_utc,last_received_at_utc FROM devices WHERE computer_id=?", (cid,)).fetchone()
         if old and observed <= parse_utc(old[1]):
             return "stale"
         if not old:
-            db.execute("INSERT INTO devices VALUES (?,?,?)", (cid, boot, observed.isoformat()))
+            db.execute("INSERT INTO devices (computer_id,boot_id,last_seen_utc,last_received_at_utc) VALUES (?,?,?,?)", (cid, boot, observed.isoformat(), now.isoformat()))
             return "first_seen" if boot else "probe_error"
         previous = old[0]
+        if boot and previous and parse_utc(boot) < parse_utc(previous):
+            return "stale"
         effective = boot or previous
-        db.execute("UPDATE devices SET boot_id=?,last_seen_utc=? WHERE computer_id=?",
-                   (effective, observed.isoformat(), cid))
+        db.execute("UPDATE devices SET boot_id=?,last_seen_utc=?,last_received_at_utc=? WHERE computer_id=?",
+                   (effective, observed.isoformat(), now.isoformat(), cid))
         if boot is None:
             return "probe_error"
         if previous and previous != boot:
             db.execute("""INSERT OR IGNORE INTO events
                 (computer_id,event_type,previous_boot_id,boot_id,received_at_utc)
                 VALUES (?,?,?,?,?)""", (cid, "BOOT_CHANGED", previous, boot, now.isoformat()))
+            from reboot_metrics import reboot_metrics
+            metrics = reboot_metrics(previous, boot, old[2], now.isoformat(), observed.isoformat())
+            if metrics:
+                db.execute("""INSERT OR IGNORE INTO reboot_observations
+                    (computer_id,boot_id,heartbeat_gap_seconds,boot_to_observation_seconds,
+                     boot_duration_ms,first_received_at_utc) VALUES (?,?,?,?,?,?)""",
+                    (cid, metrics["boot_id"], metrics["heartbeat_gap_seconds"],
+                     metrics["boot_to_observation_seconds"], metrics["boot_duration_ms"],
+                     metrics["first_received_at_utc"]))
             return "boot_changed"
         return "unchanged"
