@@ -34,6 +34,22 @@ def migrate_metrics(db):
         PRIMARY KEY(computer_id, boot_id)
     )""")
 
+def apply_boot_metric(db, cid, boot, payload):
+    """Enrich an existing observation only; never create a reboot from telemetry."""
+    metric = payload.get("boot_metric")
+    if not isinstance(metric, dict) or metric.get("probe_status") != "ok":
+        return
+    try:
+        metric_boot = parse_utc(metric.get("boot_id")).isoformat()
+    except (ValueError, TypeError, OverflowError):
+        return
+    duration = metric.get("boot_duration_ms")
+    if metric_boot != boot or type(duration) is not int or not 0 < duration <= 86400000:
+        return
+    db.execute("""UPDATE reboot_observations SET boot_duration_ms=?
+        WHERE computer_id=? AND boot_id=? AND boot_duration_ms IS NULL""",
+        (duration, cid, boot))
+
 def record_heartbeat(db, payload, received_at=None):
     """Returns first_seen, unchanged, boot_changed, stale, or probe_error.
     Caller must serialize writes per SQLite database (BEGIN IMMEDIATE).
@@ -86,5 +102,7 @@ def record_heartbeat(db, payload, received_at=None):
                     (cid, metrics["boot_id"], metrics["heartbeat_gap_seconds"],
                      metrics["boot_to_observation_seconds"], metrics["boot_duration_ms"],
                      metrics["first_received_at_utc"]))
+            apply_boot_metric(db, cid, boot, payload)
             return "boot_changed"
+        apply_boot_metric(db, cid, boot, payload)
         return "unchanged"
