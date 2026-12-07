@@ -22,9 +22,26 @@ try {
  if (-not $probeText) { throw 'Boot probe returned no data' }
  $payload = $probeText | ConvertFrom-Json
  if ($payload.computer_id -ne $ComputerId) { throw 'Probe identity mismatch' }
+ # Optional diagnostic data must never prevent a normal heartbeat.
+ if ($payload.probe_status -eq 'ok') {
+   try {
+     $metricPath = Join-Path $PSScriptRoot 'Get-W11BootPerformance.ps1'
+     if (Test-Path -LiteralPath $metricPath -PathType Leaf) {
+       $metric = (& $metricPath 2>$null) | ConvertFrom-Json
+       if ($metric.probe_status -eq 'ok' -and
+           [datetimeoffset]::Parse($metric.boot_id).UtcDateTime -eq [datetimeoffset]::Parse($payload.boot_id).UtcDateTime -and
+           ($metric.boot_duration_ms -is [int] -or $metric.boot_duration_ms -is [long]) -and
+           $metric.boot_duration_ms -gt 0 -and $metric.boot_duration_ms -le 86400000) {
+         $payload | Add-Member -NotePropertyName boot_metric -NotePropertyValue $metric
+       }
+     }
+   } catch {
+     # Missing or malformed optional telemetry: retry on the next scheduled heartbeat.
+   }
+ }
  $body = $payload | ConvertTo-Json -Compress -Depth 4
  $headers = @{ Authorization = 'Bearer ' + $token }
- $response = Invoke-RestMethod -Uri $uri.AbsoluteUri -Method Post -Headers $headers -Body ([Text.Encoding]::UTF8.GetBytes($body)) -ContentType 'application/json; charset=utf-8' -TimeoutSec $TimeoutSeconds -ErrorAction Stop
+ $response = Invoke-RestMethod -Uri $uri.AbsoluteUri -Method Post -Headers $headers -Body ([Text.Encoding]::UTF8.GetBytes($body)) -ContentType 'application/json; charset=utf-8' -TimeoutSec $TimeoutSeconds -MaximumRedirection 0 -ErrorAction Stop
  [pscustomobject]@{ success = $true; server_status = $response.status; computer_id = $ComputerId } | ConvertTo-Json -Compress
  exit 0
 } catch {
