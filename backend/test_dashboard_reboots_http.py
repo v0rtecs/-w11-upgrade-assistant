@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from http.server import ThreadingHTTPServer
 from dashboard_api import DashboardHandler
-from boot_events import init_db, record_heartbeat
+from boot_events import init_db, record_heartbeat, parse_utc
 
 class DashboardHTTPTests(unittest.TestCase):
     def setUp(self):
@@ -58,7 +58,8 @@ class DashboardHTTPTests(unittest.TestCase):
             self.assertEqual(cache, "no-store")
             self.assertEqual(body["computer_id"], cid)
             self.assertEqual(len(body["reboots"]), 1)
-            self.assertEqual(body["reboots"][0]["boot_id"], "2026-12-08T10:"+minute+":00Z")
+            self.assertEqual(parse_utc(body["reboots"][0]["boot_id"]),
+                             parse_utc("2026-12-08T10:"+minute+":00Z"))
 
     def test_invalid_queries(self):
         for query in ("limit=0", "limit=201", "limit=1&limit=2", "limit=", "other=1"):
