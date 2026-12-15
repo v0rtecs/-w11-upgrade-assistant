@@ -30,4 +30,4 @@ jobs:
         with:
           python-version: '3.12'
       - name: Test reboot history and HTTP API
-        run: python -m unittest -v test_boot_metric_enrichment test_reboot_history test_dashboard_reboots_http
+        run: python -m unittest -v test_boot_metric_enrichment test_reboot_history test_dashboard_reboots_http test_operator_scope
