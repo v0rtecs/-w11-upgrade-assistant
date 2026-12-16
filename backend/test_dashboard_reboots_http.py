@@ -7,7 +7,8 @@ import threading
 import unittest
 from pathlib import Path
 from http.server import ThreadingHTTPServer
-from dashboard_api import DashboardHandler
+from dashboard_api import DashboardHandler, load_operator_config
+from operator_scope import Operator
 from boot_events import init_db, record_heartbeat, parse_utc
 
 class DashboardHTTPTests(unittest.TestCase):
@@ -41,12 +42,41 @@ class DashboardHTTPTests(unittest.TestCase):
     def request(self, path, token=True, method="GET"):
         conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
         try:
-            headers = {"Authorization": "Bearer "+self.server.dashboard_token} if token else {}
+            headers = {"Authorization": "Bearer "+(self.server.dashboard_token if token is True else token)} if token else {}
             conn.request(method, path, headers=headers)
             response = conn.getresponse()
             return response.status, json.loads(response.read()), response.getheader("Cache-Control")
         finally:
             conn.close()
+
+    def test_scoped_http(self):
+        reader = "r"*32
+        admin = "a"*32
+        self.server.operator_credentials = ((reader, Operator("site_reader", frozenset({"site-a"}))),
+                                            (admin, Operator("it_admin")))
+        self.server.device_assignments = {"A": "site-a", "B": "site-b"}
+        status, body, _ = self.request("/api/v1/dashboard", reader)
+        self.assertEqual(status, 200)
+        self.assertEqual([d["computer_id"] for d in body["devices"]], ["A"])
+        self.assertEqual(body["total"], 1)
+        self.assertEqual(body["online"] + body["no_recent_contact"], 1)
+        self.assertEqual(self.request("/api/v1/devices/A/reboots", reader)[0], 200)
+        self.assertEqual(self.request("/api/v1/devices/B/reboots", reader)[0], 404)
+        self.assertEqual(self.request("/api/v1/devices/C/reboots", reader)[0], 404)
+        self.assertEqual(self.request("/api/v1/devices/B/reboots", admin)[0], 200)
+        self.assertEqual(self.request("/api/v1/dashboard")[0], 401)
+        self.assertEqual(self.request("/api/v1/dashboard", "unknown")[0], 401)
+
+    def test_config_rejects_duplicate_tokens(self):
+        path = Path(self.tmp.name) / "operators.json"
+        entry = {"token": "r"*32, "role": "site_reader", "sites": ["site-a"]}
+        path.write_text(json.dumps({"assignments": {"A": "site-a"}, "operators": [entry, entry]}), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            load_operator_config(path)
+        path.write_text(json.dumps({"assignments": {"A": "site-a"}, "operators": [entry]}), encoding="utf-8")
+        credentials, assignments = load_operator_config(path)
+        self.assertEqual(credentials[0][1].sites, frozenset({"site-a"}))
+        self.assertEqual(assignments, {"A": "site-a"})
 
     def test_authentication(self):
         self.assertEqual(self.request("/api/v1/devices/A/reboots", False)[0], 401)
