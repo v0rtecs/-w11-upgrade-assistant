@@ -11,6 +11,7 @@ function Update-WuaWorker {
         if ($job.State -in @('Completed','Failed','Stopped')) {
             try {
                 if ($job.State -ne 'Completed') { throw 'Probe failed' }
+                if ($null -eq $job.PSEndTime -or $null -eq $job.PSBeginTime -or ($job.PSEndTime - $job.PSBeginTime).TotalSeconds -gt 10) { throw 'Probe exceeded timeout' }
                 $sample = (Receive-Job -Job $job -ErrorAction Stop | Out-String) | ConvertFrom-Json -ErrorAction Stop
                 if ($sample.schema_version -ne 1 -or -not $sample.sampled_at_utc) { throw 'Invalid sample' }
                 foreach ($name in @('wua_busy','wua_reboot_required')) {
@@ -19,12 +20,15 @@ function Update-WuaWorker {
                 }
                 $Worker.Sample = $sample
             } catch { $Worker.Sample = $null }
-            finally { Remove-Job -Job $job -Force -ErrorAction SilentlyContinue; $Worker.Job = $null }
+            finally {
+                try { Remove-Job -Job $job -Force -ErrorAction Stop; $Worker.Job = $null }
+                catch { $Worker.Sample = $null }
+            }
         } elseif ($now - $Worker.Started -ge 10) {
             $Worker.Sample = $null
             # Cleanup may take time; do not start a second probe.
-            Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
-            $Worker.Job = $null
+            try { Remove-Job -Job $job -Force -ErrorAction Stop; $Worker.Job = $null }
+            catch { $Worker.Sample = $null }
         }
     }
     if ($null -eq $Worker.Job -and $now - $Worker.Started -ge 60) {
