@@ -7,7 +7,10 @@ import json
 import os
 import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from boot_events import init_db, record_heartbeat
+from boot_events import init_db, record_heartbeat, parse_utc
+from datetime import datetime, timezone
+from wua_snapshot_store import init_store
+from wua_heartbeat_adapter import ingest_wua
 from device_auth import authorized, load_registry
 
 from update_history_store import init_db as init_history_db, record_batch
@@ -49,7 +52,16 @@ class Handler(BaseHTTPRequestHandler):
                     init_history_db(db)
                     inserted = record_batch(db, payload["computer_id"], payload)
                 else:
-                    result = record_heartbeat(db, payload)
+                    now = datetime.now(timezone.utc)
+                    db.execute("BEGIN IMMEDIATE")
+                    result = record_heartbeat(db, payload, received_at=now.isoformat())
+                    # Only individually authenticated, fresh, non-replayed envelopes
+                    # may update the current WUA snapshot.
+                    age = (now - parse_utc(payload["observed_at_utc"])).total_seconds()
+                    if (self.server.device_registry is not None and result != "stale"
+                            and 0 <= age <= 180 and payload.get("historical", False) is False):
+                        init_store(db)
+                        ingest_wua(db, payload["computer_id"], payload, historical=False, now=now)
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError, json.JSONDecodeError):
             return self.reply(400, {"error": "invalid_payload"})
         except sqlite3.Error:
@@ -84,6 +96,7 @@ def serve():
     with sqlite3.connect(db_path) as db:
         init_db(db)
         init_history_db(db)
+        init_store(db)
     server = ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("W11_PORT", "8765"))), Handler)
     server.db_path = db_path
     server.device_registry = registry
