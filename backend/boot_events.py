@@ -3,6 +3,7 @@ This is a storage component, NOT a network endpoint. Authenticate HTTPS requests
 """
 import datetime as dt
 import sqlite3
+from contextlib import nullcontext
 
 def parse_utc(value):
     if not isinstance(value, str):
@@ -72,7 +73,7 @@ def record_heartbeat(db, payload, received_at=None):
         boot = None
     else:
         raise ValueError("invalid probe_status")
-    with db:
+    with (nullcontext() if db.in_transaction else db):
         db.execute("BEGIN IMMEDIATE") if not db.in_transaction else None
         migrate_metrics(db)
         old = db.execute("SELECT boot_id,last_seen_utc,last_received_at_utc FROM devices WHERE computer_id=?", (cid,)).fetchone()
